@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Geometry Dash — Tiny Clone</title>
+  <style>
+    :root{--bg:#0f1720;--ground:#0b84a5;--player:#ffd166;--ob:#ef476f;--text:#e6eef6}
+    html,body{height:100%;margin:0;background:linear-gradient(180deg,#071023 0%, var(--bg) 100%);font-family:Inter,system-ui,Segoe UI,Roboto,Arial}
+    #gameWrap{display:flex;align-items:center;justify-content:center;height:100vh;padding:20px}
+    canvas{background:transparent;border-radius:12px;box-shadow:0 8px 30px rgba(2,6,23,0.7)}
+    .ui{position:fixed;left:20px;top:20px;color:var(--text);user-select:none}
+    .ui button{background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.06);color:var(--text);padding:8px 10px;border-radius:8px;margin-right:8px}
+    .credits{position:fixed;right:12px;bottom:8px;color:#7f98b0;font-size:12px}
+  </style>
+</head>
+<body>
+  <div id="gameWrap">
+    <canvas id="game" width="960" height="540"></canvas>
+  </div>
+  <div class="ui">
+    <button id="btnStart">Start / Restart</button>
+    <span id="scoreDisplay">Score: 0</span>
+  </div>
+  <div class="credits">Controls: Space / Up arrow to jump · Click or Tap on mobile</div>
+
+  <script>
+  // Tiny Geometry Dash-like game
+  // Single-file. Open in browser to play.
+
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+
+  // Game configuration
+  const config = {
+    gravity: 1500,           // px/s^2
+    jumpVelocity: -650,      // initial jump velocity px/s
+    groundHeight: 80,        // px
+    baseSpeed: 420,          // px/s obstacle speed
+    speedupEvery: 1000,      // score distance to speed up
+    speedupFactor: 1.06,
+    spawnInterval: 1.0,      // seconds between obstacle spawns (base), randomized
+  };
+
+  // Game state
+  let state = {
+    running: false,
+    lastTime: 0,
+    player: null,
+    obstacles: [],
+    distance: 0,       // acts as score (px traveled)
+    speed: config.baseSpeed,
+    spawnTimer: 0,
+    highscore: 0,
+    gameOver: false
+  };
+
+  // Player
+  class Player{
+    constructor(x,y,size){
+      this.x = x; this.y = y; this.size = size;
+      this.vy = 0;
+      this.grounded = false;
+      this.color = getComputedStyle(document.documentElement).getPropertyValue('--player').trim() || '#ffd166';
+    }
+    update(dt){
+      this.vy += config.gravity * dt;
+      this.y += this.vy * dt;
+      const groundY = H - config.groundHeight - this.size;
+      if(this.y > groundY){
+        this.y = groundY; this.vy = 0; this.grounded = true;
+      } else this.grounded = false;
+    }
+    jump(){
+      if(this.grounded){ this.vy = config.jumpVelocity; this.grounded=false; playBeep(880,0.05); }
+    }
+    rect(){ return {x:this.x,y:this.y,w:this.size,h:this.size}; }
+    draw(ctx){
+      ctx.fillStyle = this.color; roundRect(ctx,this.x,this.y,this.size,this.size,6,true,false);
+      // simple eye
+      ctx.fillStyle = '#2b2b2b'; ctx.fillRect(this.x + this.size*0.55, this.y + this.size*0.2, this.size*0.12, this.size*0.12);
+    }
+  }
+
+  class Obstacle{
+    constructor(x,w,h){ this.x=x; this.w=w; this.h=h; this.color = getComputedStyle(document.documentElement).getPropertyValue('--ob').trim() || '#ef476f'; }
+    update(dt){ this.x -= state.speed * dt; }
+    rect(){ return {x:this.x,y:H-config.groundHeight-this.h,w:this.w,h:this.h}; }
+    draw(ctx){ roundRect(ctx,this.x,H-config.groundHeight-this.h,this.w,this.h,4,true,false); }
+  }
+
+  function reset(){
+    state.player = new Player(140, H - config.groundHeight - 70, 48);
+    state.obstacles = [];
+    state.distance = 0;
+    state.speed = config.baseSpeed;
+    state.spawnTimer = 0;
+    state.gameOver = false;
+    state.running = true;
+    state.lastTime = performance.now();
+  }
+
+  // Utility
+  function roundRect(ctx,x,y,w,h,r,fill,stroke){ if(typeof r==='undefined') r=4; ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r); ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); if(fill) ctx.fill(); if(stroke) ctx.stroke(); }
+
+  function intersects(a,b){ return !(a.x + a.w < b.x || a.x > b.x + b.w || a.y + a.h < b.y || a.y > b.y + b.h); }
+
+  // Simple sound: tiny beep
+  const AudioCtx = (window.AudioContext || window.webkitAudioContext) ? new (window.AudioContext || window.webkitAudioContext)() : null;
+  function playBeep(freq, duration){ if(!AudioCtx) return; const o = AudioCtx.createOscillator(); const g = AudioCtx.createGain(); o.frequency.value = freq; o.type = 'sine'; g.gain.value = 0.06; o.connect(g); g.connect(AudioCtx.destination); o.start(); setTimeout(()=>{ o.stop(); }, (duration||0.06)*1000); }
+
+  // Spawn obstacles with variation
+  function spawnObstacle(){
+    const minW=28, maxW=64; const w = minW + Math.random()*(maxW-minW);
+    const minH=40, maxH=160; const h = minH + Math.random()*(maxH-minH);
+    const gapChance = Math.random();
+    // occasionally spawn taller walls or small spikes
+    const x = W + 30;
+    state.obstacles.push(new Obstacle(x,w,h));
+  }
+
+  function update(dt){
+    if(!state.running) return;
+    state.player.update(dt);
+    // update obstacles
+    for(let obs of state.obstacles) obs.update(dt);
+    // remove offscreen
+    state.obstacles = state.obstacles.filter(o => o.x + o.w > -50);
+
+    // collision
+    const pRect = state.player.rect();
+    for(let o of state.obstacles){ if(intersects(pRect,o.rect())){ onGameOver(); break; } }
+
+    // spawn logic
+    state.spawnTimer -= dt;
+    if(state.spawnTimer <= 0){ spawnObstacle(); state.spawnTimer = config.spawnInterval + Math.random()*0.8 - Math.min(0.6, state.distance/12000); }
+
+    // progress & speed up
+    state.distance += state.speed * dt;
+    if(state.distance > 0 && Math.floor(state.distance) % config.speedupEvery < state.speed * dt){ state.speed *= config.speedupFactor; }
+
+    // update UI
+    document.getElementById('scoreDisplay').textContent = 'Score: ' + Math.floor(state.distance/10);
+  }
+
+  function draw(){
+    // clear
+    ctx.clearRect(0,0,W,H);
+    // background grid
+    drawBackground();
+
+    // ground
+    ctx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--ground');
+    ctx.fillRect(0,H-config.groundHeight,W,config.groundHeight);
+
+    // obstacles
+    for(let o of state.obstacles) o.draw(ctx);
+
+    // player
+    state.player.draw(ctx);
+
+    // HUD
+    if(!state.running){ drawCenterText('Click Start or press Space to play',18); }
+    if(state.gameOver){ drawCenterText('Game Over — Click Start to try again',20, true); }
+  }
+
+  function drawBackground(){
+    ctx.save();
+    ctx.globalAlpha = 0.07;
+    ctx.fillStyle = '#ffffff';
+    const spacing = 48; const offset = (state.distance/6)%spacing;
+    for(let x = -spacing; x < W+spacing; x+=spacing){ ctx.fillRect(x - offset, 0, 2, H); }
+    ctx.restore();
+  }
+
+  function drawCenterText(text,size=22,isError=false){ ctx.save(); ctx.fillStyle = isError ? '#ffb4b4' : '#e6eef6'; ctx.font = '600 '+size+'px Inter, system-ui'; ctx.textAlign='center'; ctx.shadowColor='rgba(0,0,0,0.6)'; ctx.shadowBlur=8; ctx.fillText(text, W/2, H/2); ctx.restore(); }
+
+  function onGameOver(){
+    if(state.gameOver) return;
+    state.gameOver = true; state.running = false;
+    const sc = Math.floor(state.distance/10);
+    if(sc > state.highscore){ state.highscore = sc; localStorage.setItem('gd_highscore', state.highscore); playBeep(440,0.3); }
+    else playBeep(180,0.15);
+    document.getElementById('scoreDisplay').textContent = 'Score: ' + sc + '  |  High: ' + state.highscore;
+  }
+
+  // Input
+  window.addEventListener('keydown', e => { if(e.code==='Space' || e.key==='ArrowUp'){ e.preventDefault(); if(!state.running && !state.gameOver){ reset(); } state.player.jump(); } if(e.key==='r' || e.key==='R'){ reset(); } });
+  window.addEventListener('mousedown', e => { if(!state.running && !state.gameOver){ reset(); } state.player.jump(); });
+  // touch
+  window.addEventListener('touchstart', e => { e.preventDefault(); if(!state.running && !state.gameOver){ reset(); } state.player.jump(); }, {passive:false});
+
+  // Start button
+  document.getElementById('btnStart').addEventListener('click', ()=>{ reset(); state.gameOver=false; state.running=true; });
+
+  // Load highscore
+  state.highscore = parseInt(localStorage.getItem('gd_highscore')||'0',10);
+
+  // Main loop
+  function loop(ts){
+    if(!state.lastTime) state.lastTime = ts; const dt = Math.min(0.05,(ts - state.lastTime)/1000); state.lastTime = ts; update(dt); draw(); requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Helpful note printed in console
+  console.log('Geometry Dash tiny clone — controls: Space / Up / Click / Tap. Open this HTML file in your browser to play.');
+  </script>
+</body>
+</html>
